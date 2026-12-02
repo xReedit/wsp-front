@@ -15,27 +15,43 @@ export class S3ImageUploader {
     async uploadImage(fileName: string, fileData: File): Promise<string> {
         try {
             const _fileData = await this.optimizeImage(fileData);
-
-            const presign: any = await postDataJSON('', 'presign-upload', { fileName });
-            if (!presign?.success || !presign?.uploadUrl) {
-                throw new Error(presign?.error || 'No se pudo obtener la URL de subida');
-            }
-
-            const rpt = await fetch(presign.uploadUrl, {
-                method: 'PUT',
-                headers: { 'Content-Type': 'image/jpeg' },
-                body: _fileData
-            });
-            if (!rpt.ok) {
-                throw new Error(`Error subiendo a S3: ${rpt.status}`);
-            }
-
-            return `${PUBLIC_URL_VIEW_BUCKET}${fileName}`;
+            return await this.putPresigned(fileName, _fileData, 'image/jpeg');
         } catch (error) {
             showToastSwal('error', 'Error al subir la imagen', 3000)
             console.error('Error al subir la imagen:', error);
             throw error;
         }
+    }
+
+    // El PDF sube tal cual: si pesa mucho lo comprime el backend con Ghostscript
+    // después de guardar (endpoint carta-pdf-optimizar).
+    async uploadPdf(fileName: string, fileData: File): Promise<string> {
+        try {
+            return await this.putPresigned(fileName, fileData, 'application/pdf');
+        } catch (error) {
+            showToastSwal('error', 'Error al subir el PDF', 3000)
+            console.error('Error al subir el PDF:', error);
+            throw error;
+        }
+    }
+
+    // contentType debe coincidir con el que firmó el backend (va dentro de la firma).
+    private async putPresigned(fileName: string, body: Blob, contentType: string): Promise<string> {
+        const presign: any = await postDataJSON('', 'presign-upload', { fileName });
+        if (!presign?.success || !presign?.uploadUrl) {
+            throw new Error(presign?.error || 'No se pudo obtener la URL de subida');
+        }
+
+        const rpt = await fetch(presign.uploadUrl, {
+            method: 'PUT',
+            headers: { 'Content-Type': contentType },
+            body
+        });
+        if (!rpt.ok) {
+            throw new Error(`Error subiendo a S3: ${rpt.status}`);
+        }
+
+        return `${PUBLIC_URL_VIEW_BUCKET}${fileName}`;
     }
 
     getImageUrl(fileName: string): string {

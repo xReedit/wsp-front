@@ -14,6 +14,16 @@
     let s3ImageUploader = new S3ImageUploader();
     let isCategoriaHabilitada = false;
     let fileInput: FileList | undefined;
+    let cartaEsPdf = false;
+
+    const MB = 1024 * 1024;
+    // Tope de documento de WhatsApp: más grande no le llega al cliente.
+    const MAX_PDF_BYTES = 100 * MB;
+    // Ghostscript en el backend puede tardar con PDFs grandes: más que el
+    // timeout de 30s del httpClient.
+    const OPTIMIZAR_TIMEOUT_MS = 150000;
+    const esPdf = (nombre: string | null | undefined) => /\.pdf$/i.test(nombre || '');
+    const aMB = (bytes: number) => `${(bytes / MB).toFixed(1)} MB`;
 
     const dispatch = createEventDispatcher()
 
@@ -21,27 +31,52 @@
     onMount(() => {        
         if ( itemCarta.url_carta !== 'null' && itemCarta.url_carta !== null && itemCarta.url_carta !== '' && itemCarta.url_carta !== undefined) {
             imgCartaVisible = true
+            cartaEsPdf = esPdf(itemCarta.url_carta)
             urlImage = s3ImageUploader.getImageUrl(itemCarta.url_carta)        
         }      
         
         isCategoriaHabilitada = itemCarta.visible_cliente === '1'
     });
 
-    // funcion que sube la imagen al repositorio utilizando la clase S3ImageUploader
-    async function subirImagen() {        
+    // Sube la carta (imagen o PDF) a S3. Devuelve true si subió un PDF.
+    // Si la subida falla LANZA: guardar igual dejaría url_carta apuntando a un
+    // archivo que no existe y el bot mandaría un link muerto.
+    async function subirCarta(): Promise<boolean> {
         const fileData = fileInput?.[0] || null;
-        if ( fileData ) {
-            const _nomCarta = itemCarta.descripcion.toLowerCase().trim().replace(/ /g, '_');
-            const fileName = `${itemCarta.idsede}${itemCarta.idorg}_${_nomCarta}.jpg`;  
-                        
-            itemCarta.url_carta = fileName;
-            try {
-                await s3ImageUploader.uploadImage(fileName, fileData);
-            } catch (error) {
-                showToastSwal('error', 'Error al subir la imagen', 3000)
-            }
+        if (!fileData) return false;
+
+        const pdf = fileData.type === 'application/pdf' || esPdf(fileData.name);
+        if (pdf && fileData.size > MAX_PDF_BYTES) {
+            throw new Error(`El PDF pesa ${aMB(fileData.size)}; WhatsApp acepta hasta ${aMB(MAX_PDF_BYTES)}`);
         }
-    }    
+        const _nomCarta = itemCarta.descripcion.toLowerCase().trim().replace(/ /g, '_');
+        const fileName = `${itemCarta.idsede}${itemCarta.idorg}_${_nomCarta}.${pdf ? 'pdf' : 'jpg'}`;
+
+        if (pdf) await s3ImageUploader.uploadPdf(fileName, fileData);
+        else await s3ImageUploader.uploadImage(fileName, fileData);
+        itemCarta.url_carta = fileName;
+        return pdf;
+    }
+
+    // Comprime el PDF en el backend (Ghostscript) si supera el umbral. Falla-abierto:
+    // si no se pudo, el PDF original ya quedó subido y el bot lo manda igual.
+    async function optimizarPdf(): Promise<string> {
+        try {
+            const rpt = await fetch(`${PUBLIC_API_KEY}/chat-bot/carta-pdf-optimizar/${itemCarta.idsede}/${itemCarta.idcategoria}`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${localStorage.getItem('token') || ''}`
+                },
+                body: '{}',
+                signal: AbortSignal.timeout(OPTIMIZAR_TIMEOUT_MS)
+            });
+            const r = await rpt.json();
+            return r?.optimizado ? `PDF optimizado: ${aMB(r.antes)} → ${aMB(r.despues)}` : '';
+        } catch {
+            return '';
+        }
+    }
 
     // Reindexa el tachado de agotados con la imagen nueva. Es best-effort y
     // TOTALMENTE silencioso: se usa fetch directo y no los helpers del httpClient
@@ -66,19 +101,21 @@
     async function guardarCarta() {
         _loaderStatus = 1
         try {
-            await subirImagen()
+            const subioPdf = await subirCarta()
 
             delete itemCarta.nom_dias
             delete itemCarta.img_visible
             
             await putData('chat-bot',`update-carta/${itemCarta.idcategoria}`, itemCarta)
 
+            const avisoPdf = subioPdf ? await optimizarPdf() : ''
+
             reindexarCartaSilencioso()
 
-            showToastSwal('success','Se guardo correctamente')
+            showToastSwal('success', avisoPdf ? `Se guardo correctamente. ${avisoPdf}` : 'Se guardo correctamente')
             dispatch('close')
-        } catch (error) {
-            showToastSwal('error', 'Error al guardar la carta', 3000)
+        } catch (error: any) {
+            showToastSwal('error', error?.message?.startsWith('El PDF') ? error.message : 'Error al guardar la carta', 4000)
         } finally {
             _loaderStatus = 0
         }
@@ -115,15 +152,19 @@
         <div class="mt-5">
             <div class="flex justify-between">
                 <div>
-                    <h4>Imagen de la carta</h4>
-                    <p class="fs-10 text-gray-500">Imagen que se compartirá con los clientes</p>
+                    <h4>Imagen o PDF de la carta</h4>
+                    <p class="fs-10 text-gray-500">Archivo que se compartirá con los clientes. Si el PDF pesa mucho se comprime solo.</p>
                 </div>
                 <div>
-                    <img hidden={!imgCartaVisible} src={urlImage} alt="img-carta" width="30px">
+                    {#if imgCartaVisible && cartaEsPdf}
+                        <a href={urlImage} target="_blank" rel="noopener" class="text-2xl" aria-label="Ver carta en PDF">📄</a>
+                    {:else}
+                        <img hidden={!imgCartaVisible} src={urlImage} alt="img-carta" width="30px">
+                    {/if}
                 </div>
             </div>
 
-            <input type="file" accept="image/png, image/jpeg" bind:files={fileInput}>
+            <input type="file" accept="image/png, image/jpeg, application/pdf" bind:files={fileInput}>
         </div>
         
         <Button icon="fa fa-save" color="primary" loader={_loaderStatus} on:click={guardarCarta}>Guardar Cambios</Button>    

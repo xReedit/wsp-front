@@ -111,6 +111,9 @@
                 // Carta con demasiados platos: la función queda desactivada para esa
                 // imagen y el bot manda el link normal. No es un error del operador.
                 avisoCartaLarga = `Tu carta tiene ${r?.lineas ?? 'muchas'} líneas de texto y el tachado automático funciona con cartas cortas (hasta ${r?.max ?? 40} líneas, tipo menú del día). El bot seguirá enviando el link de la carta como siempre.`
+            } else if (!indice && r?.motivo === 'carta_pdf') {
+                // El tachado dibuja sobre una imagen: con carta en PDF no aplica.
+                avisoCartaLarga = 'Tu carta es un PDF y el tachado de agotados funciona solo con cartas en imagen (JPG o PNG). El bot seguirá enviando el PDF de la carta como siempre.'
             } else if (!indice) {
                 // 200 con success:false / indice null = falla-abierto del backend
                 // (sin imagen de carta, sin key de Vision o S3 caído).
